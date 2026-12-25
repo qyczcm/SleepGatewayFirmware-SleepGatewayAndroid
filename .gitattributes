@@ -1,0 +1,7 @@
+* text=auto
+*.bin binary
+*.jar binary
+*.apk binary
+gradlew text eol=lf
+*.bat text eol=crlf
+SHA256SUMS text eol=lf
