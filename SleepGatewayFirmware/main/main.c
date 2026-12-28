@@ -23,7 +23,9 @@ static config_t cfg, staged;
 static nvs_handle_t storage;
 static esp_mqtt_client_handle_t mqtt;
 static volatile bool online, setup, accepted, done, failed, ready;
-static char root[48], will[64], cmd_topic[64], client_id[48];
+#define UPLINK "/wm/sxu/200/wifi/pub"
+static char root[48], will[128], cmd_topic[64], client_id[48];
+static volatile bool awaiting_ack;
 typedef struct {char suffix[24], body[384]; bool retain; int64_t at;} message_t;
 static QueueHandle_t tx;
 
@@ -43,10 +45,14 @@ static void mqtt_cb(void *arg,esp_event_base_t base,int32_t id,void *data) {
     if(id==MQTT_EVENT_CONNECTED) {
         online=true;
         esp_mqtt_client_subscribe(mqtt,cmd_topic,1);
-        send_event("status",true,"online");
+        awaiting_ack=true;
         central_command("list");
-        ESP_LOGI("mqtt","online %s",root);
+        ESP_LOGI("mqtt","online uplink=%s",UPLINK);
     } else if(id==MQTT_EVENT_DISCONNECTED) online=false;
+    else if(id==MQTT_EVENT_PUBLISHED && awaiting_ack) {
+        awaiting_ack=false;
+        ESP_LOGI("mqtt","PUBACK %s id=%d",UPLINK,e->msg_id);
+    }
     else if(id==MQTT_EVENT_DATA && !e->retain && e->topic_len==strlen(cmd_topic) &&
             !memcmp(e->topic,cmd_topic,e->topic_len) && e->data_len==e->total_data_len &&
             e->data_len>0 && e->data_len<64 && !memchr(e->data,0,e->data_len)) {
@@ -138,7 +144,7 @@ void app_main(void) {
     esp_sntp_config_t clock_cfg=ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     ESP_ERROR_CHECK(esp_netif_sntp_init(&clock_cfg));
     snprintf(root,sizeof root,"sleep/v1/%s",cfg.id);
-    snprintf(will,sizeof will,"%s/status",root);
+    snprintf(will,sizeof will,"{\"gateway_id\":\"%s\",\"event\":\"status\",\"state\":\"offline\"}",cfg.id);
     snprintf(cmd_topic,sizeof cmd_topic,"%s/cmd",root);
     snprintf(client_id,sizeof client_id,"sleep-%s",cfg.id);
     esp_mqtt_client_config_t mc={
@@ -146,7 +152,7 @@ void app_main(void) {
         .credentials.client_id=client_id,
         .credentials.username=cfg.user[0]?cfg.user:NULL,
         .credentials.authentication.password=cfg.pass[0]?cfg.pass:NULL,
-        .session.last_will={.topic=will,.msg="offline",.qos=1,.retain=1},
+        .session.last_will={.topic=UPLINK,.msg=will,.qos=1,.retain=0},
         .session.keepalive=25,
     };
     if(!strncmp(cfg.uri,"mqtts:",6)) mc.broker.verification.crt_bundle_attach=esp_crt_bundle_attach;
@@ -160,9 +166,21 @@ void app_main(void) {
     while(true) {
         message_t m;
         if(xQueueReceive(tx,&m,pdMS_TO_TICKS(100)) && online && esp_timer_get_time()-m.at<5000000) {
-            char topic[80];
-            snprintf(topic,sizeof topic,"%s/%s",root,m.suffix);
-            esp_mqtt_client_enqueue(mqtt,topic,m.body,0,m.retain?1:0,m.retain,true);
+            // Only internal event labels and validated gateway IDs enter the envelope.
+            // Preserve the original telemetry fields at the top level.
+            char payload[512];
+            int n;
+            if(m.body[0]=='{') {
+                n=snprintf(payload,sizeof payload,"{\"gateway_id\":\"%s\",\"event\":\"%s\",%s",
+                           cfg.id,m.suffix,m.body+1);
+            } else {
+                n=snprintf(payload,sizeof payload,"{\"gateway_id\":\"%s\",\"event\":\"%s\",\"%s\":\"%s\"}",
+                           cfg.id,m.suffix,!strcmp(m.suffix,"status")?"state":"error",m.body);
+            }
+            // A shared topic must never retain a single bed's last sample.
+            if(n<=0 || n>=sizeof payload ||
+               esp_mqtt_client_enqueue(mqtt,UPLINK,payload,n,m.retain?1:0,false,true)<0)
+                ESP_LOGW("mqtt","uplink failed: %s",m.suffix);
         }
         if(gpio_get_level(GPIO_NUM_28)) held=0;
         else if(!held) held=esp_timer_get_time();

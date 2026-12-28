@@ -27,6 +27,7 @@ public class MainActivity extends Activity {
     TextView[] tabs=new TextView[3];
     EditText broker,user,pass,id;
     MqttAsyncClient client;
+    static final String UPLINK="/wm/sxu/200/wifi/pub";
     String root,info="请在设置中填写 MQTT 服务器";
     boolean linked;
     long heartbeat,scanEnd;
@@ -206,7 +207,7 @@ public class MainActivity extends Activity {
                 public void messageArrived(String t,MqttMessage m){
                     if(m.getPayload().length>2048)return;
                     String body=new String(m.getPayload(),UTF_8);boolean retained=m.isRetained();
-                    ui.post(()->{if(client==c&&t.startsWith(root))receive(t.substring(root.length()),body,retained);});
+                    ui.post(()->{if(client==c&&UPLINK.equals(t)&&!retained)receiveUplink(body);});
                 }
             });
             c.connect(opts,null,new IMqttActionListener(){
@@ -214,7 +215,7 @@ public class MainActivity extends Activity {
                 public void onSuccess(IMqttToken t){
                     ui.post(()->{
                         if(c!=client)return;
-                        try{c.subscribe(root+"#",1,null,new IMqttActionListener(){
+                        try{c.subscribe(UPLINK,1,null,new IMqttActionListener(){
                             public void onFailure(IMqttToken token,Throwable e){failed(c);}
                             public void onSuccess(IMqttToken token){ui.post(()->{if(client==c){linked=true;command("list");}});}
                         });}catch(Exception e){failed(c);}
@@ -230,6 +231,16 @@ public class MainActivity extends Activity {
         if(!linked||(!live()&&!msg.equals("list"))){toast("请先确认网关在线");return false;}
         try{client.publish(root+"cmd",msg.getBytes(UTF_8),1,false);return true;}
         catch(Exception e){toast("指令发送失败");return false;}
+    }
+    void receiveUplink(String body){
+        try {
+            JSONObject msg=new JSONObject(body);
+            if(!prefs.getString("id","gw01").equals(msg.optString("gateway_id")))return;
+            String event=msg.getString("event");
+            if(event.equals("status"))body=msg.getString("state");
+            else if(event.equals("error"))body=msg.getString("error");
+            receive(event,body,false);
+        } catch(org.json.JSONException ignored){}
     }
     void receive(String path,String body,boolean retained){
         if(path.equals("status")){
@@ -259,4 +270,5 @@ public class MainActivity extends Activity {
     }
     @Override protected void onDestroy(){ui.removeCallbacksAndMessages(null);close();super.onDestroy();}
 }
+
 
