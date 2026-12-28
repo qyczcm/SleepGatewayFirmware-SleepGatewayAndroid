@@ -64,6 +64,7 @@ static void report(peer_t *b,sample_t *s) {
     b->good=(b->last && now-b->last<5000)?b->good+1:1;
     b->last=now; b->seq=s->seq; b->phase=4; b->failures=0;
     if(!b->streaming && b->good>=2) {b->streaming=true; status(b);}
+    if(hospital_report((unsigned)(b-beds),s))return;
     int8_t rssi=0;
     ble_gap_conn_rssi(b->conn,&rssi);
     int bed=b-beds+1;

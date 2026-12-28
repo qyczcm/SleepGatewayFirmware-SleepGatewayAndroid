@@ -15,3 +15,20 @@ bool decode_base(const uint8_t *p, size_t n, sample_t *out) {
         .pct=p[13], .mv=le16(p+14), .version={p[16],p[17],p[18]}, .seq=p[22]};
     return true;
 }
+
+// Hospital wire protocol. Do not overlay a struct: vital signs use the opposite byte order.
+static void put_le(uint8_t *p, unsigned v) {p[0]=v; p[1]=v>>8;}
+static void put_be(uint8_t *p, unsigned v) {p[0]=v>>8; p[1]=v;}
+bool hospital_encode(uint8_t out[HOSPITAL_SIZE], uint16_t gateway, uint16_t sensor, const sample_t *sample) {
+    if(!out || !sample || !gateway || !sensor || (unsigned)sample->pressure>255 ||
+       (unsigned)sample->rr>255 || (unsigned)sample->hr10>65535) return false;
+    for(int i=0;i<HOSPITAL_SIZE;i++)out[i]=0;
+    out[0]=0xc5; out[1]=0x5c; out[2]=0x4b;
+    put_le(out+3,gateway);
+    put_le(out+5,sensor);
+    put_le(out+7,sample->pressure);
+    put_be(out+71,sample->rr*10u);
+    put_be(out+73,sample->hr10);
+    put_le(out+78,modbus(out,78));
+    return true;
+}

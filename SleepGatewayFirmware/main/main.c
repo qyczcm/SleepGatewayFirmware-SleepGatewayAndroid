@@ -19,18 +19,42 @@
 #include "gateway.h"
 
 typedef struct {char uri[128], user[64], pass[96], id[25];} config_t;
-static config_t cfg, staged;
+// Prefix stays byte-compatible with the JSON 1.0.x NVS blob.
+typedef struct {
+    config_t broker;
+    uint16_t gateway, sensors[BED_COUNT];
+    uint8_t management;
+} profile_t;
+static profile_t active, staged;
+#define cfg (active.broker)
+#define WARD_URI "mqtt://192.168.0.2:1883"
+static bool management_enabled(void) {return !active.gateway || active.management;}
+static char events[64];
 static nvs_handle_t storage;
 static esp_mqtt_client_handle_t mqtt;
 static volatile bool online, setup, accepted, done, failed, ready;
 #define UPLINK "/wm/sxu/200/wifi/pub"
 static char root[48], will[128], cmd_topic[64], client_id[48];
 static volatile bool awaiting_ack;
-typedef struct {char suffix[24], body[384]; bool retain; int64_t at;} message_t;
+typedef struct {char suffix[24], body[384]; bool retain, binary; int64_t at;} message_t;
 static QueueHandle_t tx;
 
+// Return true in hospital mode even if offline: never fall back to JSON.
+bool hospital_report(unsigned slot,const sample_t *sample) {
+    if(!active.gateway)return false;
+    ESP_LOGI("sleep-ble","bed %u BASE seq=%d",slot+1,sample->seq);
+    if(online && slot<BED_COUNT) {
+        message_t m={.binary=true,.at=esp_timer_get_time()};
+        if(hospital_encode((uint8_t*)m.body,active.gateway,active.sensors[slot],sample)) {
+            if(xQueueSend(tx,&m,0)!=pdTRUE) ESP_LOGW("mqtt","binary queue full");
+
+        }
+    }
+    return true;
+}
+
 void send_event(const char *suffix, bool retain, const char *fmt, ...) {
-    if(!online) return;
+    if(!online || !management_enabled()) return;
     message_t m={.retain=retain,.at=esp_timer_get_time()};
     snprintf(m.suffix,sizeof m.suffix,"%s",suffix);
     va_list args;
@@ -44,16 +68,18 @@ static void mqtt_cb(void *arg,esp_event_base_t base,int32_t id,void *data) {
     esp_mqtt_event_handle_t e=data;
     if(id==MQTT_EVENT_CONNECTED) {
         online=true;
-        esp_mqtt_client_subscribe(mqtt,cmd_topic,1);
         awaiting_ack=true;
-        central_command("list");
+        if(management_enabled()){
+            esp_mqtt_client_subscribe(mqtt,cmd_topic,1);
+            central_command("list");
+        }
         ESP_LOGI("mqtt","online uplink=%s",UPLINK);
     } else if(id==MQTT_EVENT_DISCONNECTED) online=false;
     else if(id==MQTT_EVENT_PUBLISHED && awaiting_ack) {
         awaiting_ack=false;
-        ESP_LOGI("mqtt","PUBACK %s id=%d",UPLINK,e->msg_id);
+        ESP_LOGI("mqtt","first QoS1 acknowledgement id=%d",e->msg_id);
     }
-    else if(id==MQTT_EVENT_DATA && !e->retain && e->topic_len==strlen(cmd_topic) &&
+    else if(id==MQTT_EVENT_DATA && management_enabled() && !e->retain && e->topic_len==strlen(cmd_topic) &&
             !memcmp(e->topic,cmd_topic,e->topic_len) && e->data_len==e->total_data_len &&
             e->data_len>0 && e->data_len<64 && !memchr(e->data,0,e->data_len)) {
         char cmd[64]={0};
@@ -70,19 +96,49 @@ static void network_event(void *arg,esp_event_base_t base,int32_t id,void *data)
     if(id==NETWORK_PROV_END) done=true;
 }
 
+static uint16_t number(const char *str) {
+    if(!str || !*str || strlen(str)>5 || strspn(str,"0123456789")!=strlen(str))return 0;
+    unsigned long n=strtoul(str,NULL,10);
+    return n<=65535?(uint16_t)n:0;
+}
+static bool valid_profile(const profile_t *profile) {
+    if(!profile->gateway)return !profile->management && strcmp(profile->broker.uri,WARD_URI)!=0;
+    if(strcmp(profile->broker.uri,WARD_URI) || profile->management>1 ||
+       number(profile->broker.id)!=profile->gateway || profile->broker.id[0]=='0')return false;
+    for(int i=0;i<BED_COUNT;i++) {
+        if(!profile->sensors[i])return false;
+        for(int j=0;j<i;j++)if(profile->sensors[i]==profile->sensors[j])return false;
+    }
+    return true;
+}
+
 // Security 1 custom endpoint. Stage broker settings until Wi-Fi succeeds.
 static esp_err_t configure(uint32_t sid,const uint8_t *in,ssize_t len,uint8_t **out,ssize_t *size,void *ctx) {
-    char buf[330]={0};
+    ready=false;
+    char buf[384]={0};
     if(len<=0 || len>=sizeof buf || memchr(in,0,len)) return ESP_ERR_INVALID_ARG;
     memcpy(buf,in,len);
-    char *cur=buf,*uri=strsep(&cur,"\n"),*user=strsep(&cur,"\n"),*pass=strsep(&cur,"\n"),*id=cur;
+    char *cur=buf,*uri=strsep(&cur,"\n"),*user=strsep(&cur,"\n"),*pass=strsep(&cur,"\n"),*id=strsep(&cur,"\n");
     bool ok=id && *id && strlen(id)<sizeof cfg.id &&
         strspn(id,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==strlen(id)
         && (!strncmp(uri,"mqtts://",8)||!strncmp(uri,"mqtt://",7)) && !strchr(uri,'@')
         && strlen(uri)<sizeof cfg.uri && strlen(user)<sizeof cfg.user && strlen(pass)<sizeof cfg.pass;
     if(ok) {
-        staged=(config_t){0};
-        strcpy(staged.uri,uri); strcpy(staged.user,user); strcpy(staged.pass,pass); strcpy(staged.id,id);
+        staged=(profile_t){0};
+        strcpy(staged.broker.uri,uri); strcpy(staged.broker.user,user); strcpy(staged.broker.pass,pass); strcpy(staged.broker.id,id);
+    }
+    // Hospital extension: H1, sensor1, sensor2, sensor3, management flag.
+    if(ok && cur) {
+        char *version=strsep(&cur,"\n");
+        staged.gateway=number(id);
+        for(int i=0;i<BED_COUNT;i++)staged.sensors[i]=number(strsep(&cur,"\n"));
+        ok=!strcmp(version,"H1") && staged.gateway && cur && (!strcmp(cur,"0")||!strcmp(cur,"1"));
+        if(ok)staged.management=cur[0]=='1';
+    }
+    ok=ok && valid_profile(&staged);
+    // If the first ward provisioning fails, do not silently resume a public JSON profile.
+    if(ok && staged.gateway) {
+        ok=nvs_set_u8(storage,"ward_pending",1)==ESP_OK && nvs_commit(storage)==ESP_OK;
     }
     ready=ok;
     *out=(uint8_t*)strdup(ok?"OK":"NO");
@@ -114,6 +170,8 @@ static void provision(void) {
         ESP_ERROR_CHECK(nvs_set_blob(storage,"config",&staged,sizeof staged));
         ESP_ERROR_CHECK(nvs_commit(storage));
         ESP_ERROR_CHECK(wifi_rollback_commit());
+        ESP_ERROR_CHECK(nvs_set_u8(storage,"ward_pending",0));
+        ESP_ERROR_CHECK(nvs_commit(storage));
     }
     esp_restart(); // rollback_restore runs on every boot if not committed
 }
@@ -135,15 +193,22 @@ void app_main(void) {
     ESP_ERROR_CHECK(gpio_config(&button));
     uint8_t force=0;
     nvs_get_u8(storage,"setup",&force);
-    size_t sz=sizeof cfg;
-    setup=force || nvs_get_blob(storage,"config",&cfg,&sz)!=ESP_OK || sz!=sizeof cfg;
+    uint8_t pending=0;
+    nvs_get_u8(storage,"ward_pending",&pending);
+    size_t sz=sizeof active;
+    setup=force || pending || nvs_get_blob(storage,"config",&active,&sz)!=ESP_OK ||
+        (sz!=sizeof active && sz!=sizeof cfg) || !valid_profile(&active);
     if(force) {ESP_ERROR_CHECK(nvs_set_u8(storage,"setup",0)); ESP_ERROR_CHECK(nvs_commit(storage));}
     ESP_ERROR_CHECK(esp_wifi_start());
     if(setup) provision();
     ESP_ERROR_CHECK(esp_wifi_connect());
-    esp_sntp_config_t clock_cfg=ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-    ESP_ERROR_CHECK(esp_netif_sntp_init(&clock_cfg));
+    if(!active.gateway) {
+        esp_sntp_config_t clock_cfg=ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        ESP_ERROR_CHECK(esp_netif_sntp_init(&clock_cfg));
+    }
     snprintf(root,sizeof root,"sleep/v1/%s",cfg.id);
+    if(active.gateway)snprintf(events,sizeof events,"%s/events",root);
+    else strcpy(events,UPLINK);
     snprintf(will,sizeof will,"{\"gateway_id\":\"%s\",\"event\":\"status\",\"state\":\"offline\"}",cfg.id);
     snprintf(cmd_topic,sizeof cmd_topic,"%s/cmd",root);
     snprintf(client_id,sizeof client_id,"sleep-%s",cfg.id);
@@ -152,7 +217,7 @@ void app_main(void) {
         .credentials.client_id=client_id,
         .credentials.username=cfg.user[0]?cfg.user:NULL,
         .credentials.authentication.password=cfg.pass[0]?cfg.pass:NULL,
-        .session.last_will={.topic=UPLINK,.msg=will,.qos=1,.retain=0},
+        .session.last_will={.topic=management_enabled()?events:NULL,.msg=management_enabled()?will:NULL,.qos=1,.retain=0},
         .session.keepalive=25,
     };
     if(!strncmp(cfg.uri,"mqtts:",6)) mc.broker.verification.crt_bundle_attach=esp_crt_bundle_attach;
@@ -166,6 +231,11 @@ void app_main(void) {
     while(true) {
         message_t m;
         if(xQueueReceive(tx,&m,pdMS_TO_TICKS(100)) && online && esp_timer_get_time()-m.at<5000000) {
+            if(m.binary) {
+                if(esp_mqtt_client_enqueue(mqtt,UPLINK,m.body,HOSPITAL_SIZE,1,false,true)<0)
+                    ESP_LOGW("mqtt","binary enqueue failed");
+                continue;
+            }
             // Only internal event labels and validated gateway IDs enter the envelope.
             // Preserve the original telemetry fields at the top level.
             char payload[512];
@@ -179,7 +249,7 @@ void app_main(void) {
             }
             // A shared topic must never retain a single bed's last sample.
             if(n<=0 || n>=sizeof payload ||
-               esp_mqtt_client_enqueue(mqtt,UPLINK,payload,n,m.retain?1:0,false,true)<0)
+               esp_mqtt_client_enqueue(mqtt,events,payload,n,m.retain?1:0,false,true)<0)
                 ESP_LOGW("mqtt","uplink failed: %s",m.suffix);
         }
         if(gpio_get_level(GPIO_NUM_28)) held=0;

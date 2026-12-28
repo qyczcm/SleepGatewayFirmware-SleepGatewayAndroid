@@ -1,4 +1,6 @@
-# 眠桥 | ESP32-C5 睡眠网关 1.0.3
+# 眠桥 | ESP32-C5 睡眠网关 1.1.0
+
+**医院模式请先阅读 [1.1.0 联调指南](HOSPITAL.md)。以下试用流程面向开发 JSON 模式。**
 
 独立 ESP-IDF 工程。开发板负责 Wi-Fi、BLE Central 和 MQTT。采集时直连最多三张搭载 CH592F 的 WM1_ 睡眠垫，无需操作 Mesh 配网。配网与采集分两次启动。无需修改 STM32 或 CH592F 工程。
 
@@ -11,10 +13,10 @@
 5. 在 MQTTX 订阅 /wm/sxu/200/wifi/pub。单垫断电后检查其他床位不断流，恢复后核对床位，再测断网和整机重启。网关离线期间不补传数据。
 
 ~~~powershell
-python -m esptool --chip esp32c5 -p COM7 write-flash 0x0 SleepGateway-C5-1.0.3-factory.bin
+python -m esptool --chip esp32c5 -p COM7 write-flash 0x0 SleepGateway-C5-1.1.0-factory.bin
 ~~~
 
-分件地址为 bootloader.bin 0x2000、partition-table.bin 0x8000、SleepGateway-C5-1.0.3-app.bin 0x10000。仅更新同分区布局的本工程时，可单写 0x10000 的应用保留配置。DIO、80 MHz、按 4 MB 布局构建，串口日志 115200。
+分件地址为 bootloader.bin 0x2000、partition-table.bin 0x8000、SleepGateway-C5-1.1.0-app.bin 0x10000。仅更新同分区布局的本工程时，可单写 0x10000 的应用保留配置。DIO、80 MHz、按 4 MB 布局构建，串口日志 115200。
 
 ## 工程和验证
 
@@ -27,9 +29,9 @@ cc -shared -fPIC main/base.c -o base.so
 python3 tests/test_base.py ./base.so
 ~~~
 
-## 数据契约
+## JSON 模式数据契约
 
-1.0.3 搭配 Android 1.0.2。所有上行消息发到 /wm/sxu/200/wifi/pub，均为非保留 JSON。按 gateway_id 过滤网关，event 见下表。下行仍为 sleep/v1/<网关编号>/cmd。共享上行订阅者可看到所有网关信息，请限制 Broker 权限。
+1.1.0 搭配 Android 1.1.0。所有上行消息发到 /wm/sxu/200/wifi/pub，均为非保留 JSON。按 gateway_id 过滤网关，event 见下表。下行仍为 sleep/v1/<网关编号>/cmd。共享上行订阅者可看到所有网关信息，请限制 Broker 权限。
 
 |event 或下行命令|方向与格式|
 |---|---|
@@ -47,5 +49,5 @@ FFE0 服务，FFE4 订阅，FFE3 写入二进制 D5 5D 后跟 ASCII GETSTMPROTO�
 
 配网端点 sleep-config 按 UTF-8 发送四行，依次为 URI、用户名、密码、网关编号，无尾换行。Wi-Fi 通过 Espressif Security 1 传输，未配置独立 PoP。仅在可信现场配网。演示版 NVS 未加密，使用专用测试账号和主题 ACL，勿开放匿名控制。推荐 mqtts:// 和公开受信证书，需能校时。明文 mqtt:// 仅供隔离测试网。未实测实板配网、三路并发、真实 Broker 和长时间重连。
 本机可执行 .\build-local.ps1，每次复制源文件到新的临时目录编译，输出路径见终端。脚本不烧录、不替换 release 文件，也不会自动删除临时目录。
-1.0.3 只写 release/SleepGateway-C5-1.0.3-app.bin 到 0x10000 可保留 1.0 的配网。开机前 12 秒串口诊断扫描，主动扫描匹配 WM1_（忽略大小写）或 FFE0 + D7 07，后者显示 WM1_???? 待确认，按地址区分。原 1.0 合并包未包含本更新。
+1.1.0 只写 release/SleepGateway-C5-1.1.0-app.bin 到 0x10000 可保留 1.0 的配网。开机前 12 秒串口诊断扫描，主动扫描匹配 WM1_（忽略大小写）或 FFE0 + D7 07，后者显示 WM1_???? 待确认，按地址区分。原 1.0 合并包未包含本更新。
 
