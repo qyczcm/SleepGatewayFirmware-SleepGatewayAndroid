@@ -37,7 +37,7 @@ public class MainActivity extends Activity {
     MqttAsyncClient client;
     static final String UPLINK="/wm/sxu/200/wifi/pub";
     String root,info="请在设置中填写 MQTT 服务器";
-    static final String WARD="mqtt://192.168.0.2:1883";
+    static final String WARD="mqtt://192.168.0.4:1883";
     CheckBox mode,management;
     LinearLayout wardBox;
     EditText[] sensors=new EditText[3];
@@ -240,10 +240,11 @@ public class MainActivity extends Activity {
                 case "streaming":s="手机等待数据";break;
                 default:s=state.isEmpty()?"等待状态":"已连接 · 等待数据";
             }
-            if(fresh)s=hospital?"收到业务帧":!data.optBoolean("occupied")?"离床":data.optBoolean("motion")?"体动":"在床";
+            if(fresh)s=hospital?WardFrame.postureLabel(data.optInt("posture",-1)):!data.optBoolean("occupied")?"离床":data.optBoolean("motion")?"体动":"在床";
             trace.setText(state.isEmpty()?"":"网关状态 "+state+" · "+age(statusAt)+" · CRC 错 "+crcBad+"\n末帧 "+age(received)+(data==null?"":" · 序号 "+data.optInt("seq")));
             if(hospital){
                 String label="传感器 "+ids[index];
+                if(fresh && data.optInt("posture",-1)==0)s="无人 / 旧版未报";
                 badge.setText(fresh?s:manage&&!state.isEmpty()?s:"等待业务帧");
                 address.setText(label+(manage&&!key.isEmpty()?"  ·  "+key:""));
                 trace.setText(label+"  ·  末帧 "+age(received)+(manage?"  ·  "+state:""));
@@ -384,6 +385,7 @@ public class MainActivity extends Activity {
             try {
                 JSONObject data=new JSONObject();
                 data.put("pressure",f.pressure);
+                data.put("posture",f.posture);
                 if(f.heart10!=0)data.put("hr_bpm",f.heart10/10.0);
                 if(f.resp10!=0)data.put("rr_rpm",f.resp10/10.0);
                 Bed b=beds[i];

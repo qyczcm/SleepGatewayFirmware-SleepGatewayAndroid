@@ -27,7 +27,7 @@ typedef struct {
 } profile_t;
 static profile_t active, staged;
 #define cfg (active.broker)
-#define WARD_URI "mqtt://192.168.0.2:1883"
+#define WARD_URI "mqtt://192.168.0.4:1883"
 static bool management_enabled(void) {return !active.gateway || active.management;}
 static char events[64];
 static nvs_handle_t storage;

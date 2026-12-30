@@ -7,6 +7,9 @@ typedef struct {
     int hr10, rr, seq, mv, pct, status, pressure;
     uint8_t version[3];
 } sample_t;
+static inline uint8_t base_posture(const sample_t *s) {
+    return ((uint8_t)s->status >> 2) & 0x0f;
+}
 uint16_t modbus(const uint8_t *p, size_t n);
 bool decode_base(const uint8_t *p, size_t n, sample_t *out);
 void central_start(void);

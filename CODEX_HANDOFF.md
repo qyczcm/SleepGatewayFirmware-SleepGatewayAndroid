@@ -1,15 +1,15 @@
-# 眠桥 V1.1.0 开发交接
+# 眠桥开发交接 · 网关 1.1.3 / Android 1.1.2
 
 在 Codex 中打开同时包含 SleepGatewayFirmware 和 SleepGatewayAndroid 的根目录。两个子目录分别是 ESP32-C5 网关和安卓客户端，可以独立构建。此仓库不含 STM32 采集程序、Bootloader、CH592F 或院方后台。
 
 ## 在另一台电脑开始
 
-建议使用短英文路径，例如 C:\dev\SleepGateway。压缩包是代码快照，不含本机的 Git 配置、历史或登录信息。如果准备继续推送，优先在新目录克隆仓库，使用本机自己的 GitHub 登录。在本版起点上建分支的示例命令如下。
+建议使用短英文路径，例如 C:\dev\SleepGateway。压缩包是代码快照，不含本机的 Git 配置、历史或登录信息。如果准备继续推送，优先在新目录克隆仓库，使用本机自己的 GitHub 登录。获取本次工作分支的命令如下。
 
 ~~~powershell
 git clone https://github.com/qyczcm/SleepGatewayFirmware-SleepGatewayAndroid.git SleepGateway
 cd SleepGateway
-git switch -c work/next v1.1.0
+git switch work/gateway-v1.1.3
 ~~~
 
 如果已在解压目录做了修改，再克隆到另一个空目录，将改动的源文件复制到新分支后查看 git diff。JSON 老版可查标签 json-baseline-1.0.3。
@@ -29,13 +29,13 @@ cd ..\SleepGatewayAndroid
 .\gradlew.bat :app:assembleDebug
 ~~~
 
-构建输出分别在 build/sleep_gateway.bin 和 app/build/outputs/apk/debug/app-debug.apk。release 内是已编译的交付件。APK 使用旧电脑的调试签名，新电脑重新编译的 APK 如果签名不同就不能直接覆盖。可先用包内原 APK 测试，后续建议用独立测试机或单独的调试包名。卸载会丢失手机本地配置。不要提交签名私钥。
+构建输出分别在 build/sleep_gateway.bin 和 app/build/outputs/apk/debug/app-debug.apk。release 内是已编译的交付件。1.1.2 APK 与原 1.1.0 调试签名不同，无法直接覆盖安装。卸载会丢失手机本地配置。不要提交签名私钥。
 
 ## 代码和验证进度
 
 - main/main.c 负责配网、配置兼容、NVS、MQTT 和主题隔离。main/central.c 负责三个床位的 FFE0 服务、FFE3 写、FFE4 通知与重连。main/base.c 解码 25 字节 BASE，并转换 80 字节 C55C 帧。
 - 安卓入口位于 app/src/main/java/cn/wavemill/sleepgateway。MainActivity 负责配置、MQTT 与显示，WardFrame 校验和解析二进制帧，ProvisionActivity 负责 BLE 配网。
-- 固件 1.1.0 已在原开发板从 0x10000 升级，原 JSON 模式已联网并收到 MQTT 回执。医院模式尚未实测配网、接收、入库及床位映射。请参阅 SleepGatewayFirmware/HOSPITAL.md，其中包含协议约定与 C、Java 互测方法。
-- 优先核实首路压力单位和字节序、空通道填零、保留字段及传感器编号对应关系。25 字节 BASE 的呼吸为整数。院内模式默认不启用管理主题，未收到业务帧不能单独证明网关离线。
+- 1.1.1 更新医院 MQTT 地址，1.1.2 增加睡姿，网关 1.1.3 将医院帧偏移 71–74 的两个数值改为小端。已在开发板写入 0x10000 并通过回读校验。Android 仍为 1.1.2，大端解码与新网关不兼容。请按 SleepGatewayFirmware/HOSPITAL.md 分别测试，并在现场核对同一帧、入库结果和床位映射。
+- 优先核实首路压力单位和字节序、空通道填零、睡姿和呼吸压力及传感器编号对应关系。25 字节 BASE 的呼吸为整数。院内模式默认不启用管理主题，未收到业务帧不能单独证明网关离线。
 - 多垫运行仍需复测。曾观察到个别垫停帧后序号从 0 开始，以及另一张垫重连时序号向前跳。尚未证实是待机、复位或射频问题。排查时同时记录 BLE 断开原因、BASE 序号、MQTT 回执和手机收帧时间，避免把无帧直接判断为网关离线。
 - 现有院内连接使用明文 1883。使用经授权的隔离测试环境及受限账号。凭据通过配网输入。不要将真实数据、Flash 备份、密码或密钥加入版本库。

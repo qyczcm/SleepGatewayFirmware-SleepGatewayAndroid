@@ -79,7 +79,7 @@ static void report(peer_t *b,sample_t *s) {
         "\"stm\":\"%d.%d.%d\",\"occupied\":%s,\"motion\":%s,\"posture_code\":%d,"
         "\"pressure\":%d,\"hr_bpm\":%s,\"rr_rpm\":%s,\"supply_mv_raw\":%d,\"battery_pct_raw\":%d,\"rssi\":%d}",
         bed,b->key,ts,s->seq,s->version[0],s->version[1],s->version[2],s->status&1?"false":"true",
-        s->status&2?"true":"false",(s->status>>2)&15,s->pressure,hr,rr,s->mv,s->pct,(int)rssi);
+        s->status&2?"true":"false",base_posture(s),s->pressure,hr,rr,s->mv,s->pct,(int)rssi);
     ESP_LOGI(TAG,"bed %d BASE seq=%d",bed,s->seq);
 }
 static void switch_base(peer_t *b) {
